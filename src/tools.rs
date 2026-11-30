@@ -231,6 +231,16 @@ pub fn trim_report(mut report: Value) -> String {
         }
         text = report.to_string();
     }
+    if text.chars().count() > MAX_REPORT && report["structuredContent"].is_object() {
+        let mut summary = json!({
+            "ok": report["ok"],
+            "structuredContent": report["structuredContent"],
+        });
+        if let Some(receipt) = report["receipt"].as_str() {
+            summary["receipt"] = json!(receipt.chars().take(1_000).collect::<String>());
+        }
+        text = summary.to_string();
+    }
     if text.chars().count() > MAX_REPORT {
         text = text.chars().take(MAX_REPORT).collect();
         text.push_str("…[truncated]");
@@ -952,6 +962,23 @@ mod tests {
         assert_eq!(v["network"].as_array().unwrap().len(), 20);
         assert_eq!(v["network"][0]["n"], 30);
         assert_eq!(v["console"].as_array().unwrap().len(), 20);
+    }
+
+    #[test]
+    fn long_browser_receipts_keep_structured_outcomes() {
+        let reply = json!({
+            "isError": true,
+            "content": [{"type":"text","text":"x".repeat(MAX_REPORT + 1)}],
+            "structuredContent": {
+                "action_status":"completed",
+                "verification":"failed",
+                "failure":{"next_action":"inspect_page"},
+            },
+        });
+        let text = trim_report(crate::bare::tool_value(&reply).unwrap());
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["structuredContent"], reply["structuredContent"]);
     }
 
     #[test]

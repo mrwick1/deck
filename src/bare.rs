@@ -149,8 +149,17 @@ pub fn tool_value(r: &Value) -> anyhow::Result<Value> {
         .as_str()
         .ok_or_else(|| anyhow!("bare result has no text"))?;
     let value: Option<Value> = serde_json::from_str(text).ok();
-    if r["isError"].as_bool() == Some(true) && !value.as_ref().is_some_and(|v| v["ok"].is_boolean())
-    {
+    let failed = r["isError"] == true;
+    if let Some(details) = r["structuredContent"].as_object() {
+        let failed = failed || details.contains_key("failure");
+        let mut report = value.filter(Value::is_object).unwrap_or_else(|| json!({"receipt": text}));
+        if failed || report["ok"].is_null() {
+            report["ok"] = json!(!failed);
+        }
+        report["structuredContent"] = Value::Object(details.clone());
+        return Ok(report);
+    }
+    if failed && !value.as_ref().is_some_and(|v| v["ok"].is_boolean()) {
         return Err(anyhow!("bare tool error: {text}"));
     }
     Ok(value.unwrap_or_else(|| Value::String(text.to_owned())))
@@ -228,38 +237,45 @@ impl Bare {
         Ok(guard.as_ref().expect("session set above").tools.clone())
     }
 
-    /// Call a bare-mcp tool. Restarts the process once when it died.
+    /// Start a new process on the next call if the last connection was lost.
     pub async fn call(&self, name: &str, args: Value) -> anyhow::Result<Value> {
         let mut guard = self.session.lock().await;
-        let mut restarted = false;
-        loop {
-            if guard.is_none() {
-                *guard = Some(self.spawn().await?);
-            }
-            let s = guard.as_mut().expect("session set above");
-            let r = tokio::time::timeout(call_timeout(&args), s.conn.call_tool(name, args.clone()))
-                .await;
-            let r = match r {
-                Ok(r) => r,
-                Err(_) => {
-                    *guard = None; // kills the child
-                    return Err(anyhow!("bare-mcp call {name} timed out"));
-                }
-            };
-            if s.conn.dead {
-                *guard = None;
-                if !restarted {
-                    restarted = true;
-                    continue;
-                }
-            }
-            if let Ok(report) = &r
-                && let Some(out) = report["out"].as_str()
-            {
-                self.outs.lock().expect("outs lock").insert(out.into());
-            }
-            return r;
+        if guard.is_none() {
+            *guard = Some(self.spawn().await?);
         }
+        let session = guard.as_mut().expect("session set above");
+        let verification = if args.get("expect").is_some() { "unknown" } else { "not_requested" };
+        let limit = call_timeout(&args);
+        let result = tokio::time::timeout(limit, session.conn.call_tool(name, args)).await;
+        let reason = match result {
+            Err(_) => "browser_timeout",
+            Ok(_) if session.conn.dead => "browser_disconnected",
+            Ok(report) => {
+                if let Ok(value) = &report
+                    && let Some(out) = value["out"].as_str()
+                {
+                    self.outs.lock().expect("outs lock").insert(out.into());
+                }
+                return report;
+            }
+        };
+
+        // Input may have reached the site before the reply was lost.
+        *guard = None;
+        let mut details = json!({
+            "failure": {
+                "code": reason,
+                "message": "Browser reply lost. Open a new page and check the outcome before retrying.",
+                "next_action": "inspect_page",
+                "input_dispatched": "unknown",
+            },
+        });
+        if name == "act" {
+            details["action_status"] = json!("unknown");
+            details["page_status"] = json!("unknown");
+            details["verification"] = json!(verification);
+        }
+        Ok(json!({"ok":false, "structuredContent":details}))
     }
 
     /// Capture folders seen in reports so far.
@@ -387,6 +403,55 @@ mod tests {
             call_timeout(&json!({"steps": "timeout 99999999\nclick ref=e1"})),
             MAX_CALL_TIMEOUT
         );
+    }
+
+    #[test]
+    fn structured_failure_stays_with_the_browser_receipt() {
+        let result = json!({
+            "isError": true,
+            "content": [{"type":"text","text":"click completed; postcondition failed"}],
+            "structuredContent": {
+                "action_status":"completed",
+                "verification":"failed",
+                "failure":{"next_action":"inspect_page"},
+            },
+        });
+        let value = tool_value(&result).unwrap();
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["receipt"], "click completed; postcondition failed");
+        assert_eq!(value["structuredContent"], result["structuredContent"]);
+    }
+
+    #[tokio::test]
+    async fn lost_reply_after_write_is_not_replayed() {
+        let path = std::env::temp_dir().join(format!("deck-committed-{}", uuid::Uuid::new_v4()));
+        let script = r#"
+read -r request || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
+read -r request || exit 1
+read -r request || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'
+read -r request || exit 1
+case "$request" in
+  *browser_act*) printf 'write\n' >> "$1"; exit 0 ;;
+  *browser_eval*)
+    printf '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$(wc -l < "$1")" ;;
+  *) exit 1 ;;
+esac
+"#;
+        let bare = Bare::new("sh".into(), vec![
+            "-c".into(), script.into(), "fixture".into(), path.display().to_string(),
+        ]);
+        let result = bare.call("act", json!({"op":"click","ref":"e1"})).await;
+        let count = bare.call("eval", json!({"js":"read_committed_write_count()"})).await;
+        let writes = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(writes, "write\n");
+        assert_eq!(count.unwrap(), 1);
+        let result = result.unwrap();
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["structuredContent"]["action_status"], "unknown");
+        assert_eq!(result["structuredContent"]["failure"]["next_action"], "inspect_page");
     }
 
     #[tokio::test]
