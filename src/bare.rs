@@ -152,7 +152,9 @@ pub fn tool_value(r: &Value) -> anyhow::Result<Value> {
     let failed = r["isError"] == true;
     if let Some(details) = r["structuredContent"].as_object() {
         let failed = failed || details.contains_key("failure");
-        let mut report = value.filter(Value::is_object).unwrap_or_else(|| json!({"receipt": text}));
+        let mut report = value
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({"receipt": text}));
         if failed || report["ok"].is_null() {
             report["ok"] = json!(!failed);
         }
@@ -244,7 +246,11 @@ impl Bare {
             *guard = Some(self.spawn().await?);
         }
         let session = guard.as_mut().expect("session set above");
-        let verification = if args.get("expect").is_some() { "unknown" } else { "not_requested" };
+        let verification = if args.get("expect").is_some() {
+            "unknown"
+        } else {
+            "not_requested"
+        };
         let limit = call_timeout(&args);
         let result = tokio::time::timeout(limit, session.conn.call_tool(name, args)).await;
         let reason = match result {
@@ -439,11 +445,19 @@ case "$request" in
   *) exit 1 ;;
 esac
 "#;
-        let bare = Bare::new("sh".into(), vec![
-            "-c".into(), script.into(), "fixture".into(), path.display().to_string(),
-        ]);
+        let bare = Bare::new(
+            "sh".into(),
+            vec![
+                "-c".into(),
+                script.into(),
+                "fixture".into(),
+                path.display().to_string(),
+            ],
+        );
         let result = bare.call("act", json!({"op":"click","ref":"e1"})).await;
-        let count = bare.call("eval", json!({"js":"read_committed_write_count()"})).await;
+        let count = bare
+            .call("eval", json!({"js":"read_committed_write_count()"}))
+            .await;
         let writes = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(writes, "write\n");
@@ -451,7 +465,10 @@ esac
         let result = result.unwrap();
         assert_eq!(result["ok"], false);
         assert_eq!(result["structuredContent"]["action_status"], "unknown");
-        assert_eq!(result["structuredContent"]["failure"]["next_action"], "inspect_page");
+        assert_eq!(
+            result["structuredContent"]["failure"]["next_action"],
+            "inspect_page"
+        );
     }
 
     #[tokio::test]
