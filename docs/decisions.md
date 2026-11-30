@@ -1211,3 +1211,9 @@ Requests state belongs above the route, not only above its tabs. Activity task a
 **Home on the kit (2026-11-16):** The owner approved the kit look. `/next` now uses it with real data: a collapsible sidebar, soft cards, a card that grows into the bot pane, pill tabs, a pill composer with a destination menu, and AI loading states. The shared parts are in `web/src/fluid/`. The pane still reuses the current chat, requests and computer views. `web/src/next/legacy.css` maps their styles to the fluid tokens until they are rebuilt.
 
 **Control room layout (2026-11-16):** The owner compared four layout prototypes and picked the Control room. The `/next` Home is now a grid of tiles: a live screen of a working bot, Needs you, Queued, Awake computers, Bots and Recently done. The live tile follows the pane's privacy rules. It hides the screen while a sign-in or protected input is open, and while the pane already shows that screen. The API has no spend data, so the prototype's spend tile became the Awake tile. The live tile does not rotate on its own, because each change opens a new screen stream. The prototype page `/next/layouts` is removed. The owner approved the result on 2026-11-16. Next: rebuild the pane views (Chat, Requests, Computer) and delete `web/src/next/legacy.css`.
+
+## D109. Preserve browser outcomes after a lost reply (2026-11-30)
+
+**Decision:** Keep Bare's structured outcome with each browser receipt. Report an unknown outcome when the local browser connection ends or the call times out. Start a new browser on the next call.
+
+**Reason:** A site can commit a change before the browser sends its reply. The agent must inspect the outcome before it retries.
